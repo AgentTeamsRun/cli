@@ -64,7 +64,11 @@ export function registerDocumentCommand(program: Command): void {
   addLeaf('create', 'Create a document', (command) =>
     addWriteContractOptions(command)
       .option('--title <title>', 'Document title')
-      .option('--file <path>', 'Read markdown body from a local file')
+      .option('--file <path>', 'Read document body from a local file')
+      .option(
+        '--content-type <type>',
+        'Document content type: MARKDOWN, HTML, SVG, or MERMAID (inferred from --file extension if omitted)',
+      )
       .option('--tags <tags>', 'Comma-separated tag suggestions')
       .option('--suggested-tags <tags>', 'Comma-separated AI-suggested tags')
       .option('--visibility <visibility>', 'Document visibility: PRIVATE or PROJECT'),
@@ -73,7 +77,11 @@ export function registerDocumentCommand(program: Command): void {
     addWriteContractOptions(command, true)
       .option('--id <id>', 'Document ID')
       .option('--title <title>', 'Document title')
-      .option('--file <path>', 'Read markdown body from a local file')
+      .option('--file <path>', 'Read document body from a local file')
+      .option(
+        '--content-type <type>',
+        'Document content type: MARKDOWN, HTML, SVG, or MERMAID (inferred from --file extension if omitted)',
+      )
       .option('--tags <tags>', 'Comma-separated tag suggestions')
       .option('--suggested-tags <tags>', 'Comma-separated AI-suggested tags')
       .option('--visibility <visibility>', 'Document visibility: PRIVATE or PROJECT'),
@@ -84,6 +92,7 @@ export function registerDocumentCommand(program: Command): void {
       .option('--query <q>', 'Search query')
       .option('--tags <tags>', 'Comma-separated tag filter')
       .option('--visibility <visibility>', 'Document visibility: PRIVATE or PROJECT')
+      .option('--content-type <type>', 'Document content type filter: MARKDOWN, HTML, SVG, or MERMAID')
       .option('--archived <state>', 'Archive filter (ACTIVE, ARCHIVED, ALL)'),
   );
   addLeaf('tags', 'List confirmed document tags', (command) =>

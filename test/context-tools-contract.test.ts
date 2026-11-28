@@ -73,6 +73,7 @@ const expectedContract = [
     required: [],
     properties: [
       'archived',
+      'contentType',
       'createdByMemberId',
       'favorite',
       'page',
@@ -267,6 +268,12 @@ describe('shared context-tools contract', () => {
       'LOCAL_DIFF',
       'UPLOADED_DIFF',
       'COMMIT_RANGE',
+    ]);
+    expect(schemas.agentteams_document_list.properties?.contentType.enum).toEqual([
+      'MARKDOWN',
+      'HTML',
+      'SVG',
+      'MERMAID',
     ]);
     expect(schemas.agentteams_document_list.properties?.untagged.type).toBe('boolean');
     expect(schemas.agentteams_document_list.properties?.favorite.type).toBe('boolean');

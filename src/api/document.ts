@@ -1,6 +1,17 @@
 import httpClient from '../utils/httpClient.js';
 import { withoutJsonContentType } from '../utils/httpHeaders.js';
 
+export const DOCUMENT_CONTENT_TYPES = ['MARKDOWN', 'HTML', 'SVG', 'MERMAID'] as const;
+export type DocumentContentType = (typeof DOCUMENT_CONTENT_TYPES)[number];
+
+export type DocumentWritePayload = Record<string, unknown> & {
+  contentType?: DocumentContentType;
+};
+
+export type ListDocumentsParams = Record<string, string | number | boolean> & {
+  contentType?: DocumentContentType;
+};
+
 const getBaseUrl = (apiUrl: string, projectId: string) => {
   const normalizedApiUrl = apiUrl.endsWith('/') ? apiUrl.slice(0, -1) : apiUrl;
   return `${normalizedApiUrl}/api/projects/${projectId}/documents`;
@@ -14,7 +25,7 @@ export async function createDocument(
   apiUrl: string,
   projectId: string,
   headers: Record<string, string>,
-  body: Record<string, unknown>,
+  body: DocumentWritePayload,
 ) {
   const response = await httpClient.post(getBaseUrl(apiUrl, projectId), body, { headers });
   return response.data;
@@ -25,7 +36,7 @@ export async function updateDocument(
   projectId: string,
   headers: Record<string, string>,
   documentId: string,
-  body: Record<string, unknown>,
+  body: DocumentWritePayload,
 ) {
   const response = await httpClient.put(`${getBaseUrl(apiUrl, projectId)}/${documentId}`, body, { headers });
   return response.data;
@@ -65,7 +76,7 @@ export async function listDocuments(
   apiUrl: string,
   projectId: string,
   headers: Record<string, string>,
-  params?: Record<string, string | number | boolean>,
+  params?: ListDocumentsParams,
 ) {
   const response = await httpClient.get(getBaseUrl(apiUrl, projectId), withParams(headers, params));
   return response.data;
