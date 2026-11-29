@@ -10,13 +10,7 @@ import {
   updateComment,
   updateReply,
 } from '../api/comment.js';
-import {
-  DOCUMENT_CONTENT_TYPES,
-  createDocumentComment,
-  createDocument,
-  deleteDocument,
-  updateDocument,
-} from '../api/document.js';
+import { createDocumentComment, createDocument, deleteDocument, updateDocument } from '../api/document.js';
 import { createCoAction, deleteCoAction, updateCoAction } from '../api/coaction.js';
 import { createPostMortem, updatePostMortem } from '../api/postmortem.js';
 import { linkPlanDocument, unlinkPlanDocument } from '../api/plan.js';
@@ -87,8 +81,6 @@ const visibilityField = z
   .optional()
   .describe('PRIVATE (default) is author-only; PROJECT is visible to every project member.');
 
-const contentTypeField = z.enum(DOCUMENT_CONTENT_TYPES).optional().describe('Content type (default MARKDOWN).');
-
 const documentWriteDiscovery = defineToolDiscoveryMetadata({
   domain: 'documents',
   profiles: ['full', 'documents'],
@@ -155,16 +147,7 @@ const projectWriteResponse = (payload: unknown, fields: readonly string[]): unkn
 };
 
 // 문서 본문(body)은 투영에서 제외한다. 전체가 필요하면 agentteams_document_get으로 조회한다.
-const DOCUMENT_SUMMARY_FIELDS = [
-  'id',
-  'title',
-  'contentType',
-  'visibility',
-  'tags',
-  'suggestedTags',
-  'updatedAt',
-  'webUrl',
-] as const;
+const DOCUMENT_SUMMARY_FIELDS = ['id', 'title', 'visibility', 'tags', 'suggestedTags', 'updatedAt', 'webUrl'] as const;
 
 // 코멘트·답글 본문(content)은 투영에서 제외한다. 부모 식별자는 targetType·targetId,
 // 플랜 코멘트의 planId 별칭, 문서 코멘트의 documentId, 답글의 parentId(원댓글 id) 중
@@ -284,14 +267,13 @@ const documentCreateSpec: McpWriteToolSpec = {
     GUIDE_FIRST,
     TAG_POLICY,
     PROJECT_SCOPE,
-    'Returns summary: id, title, contentType, visibility, tags, suggestedTags, updatedAt, webUrl.',
+    'Returns the created document summary: id, title, visibility, tags, suggestedTags, updatedAt, and webUrl.',
     FULL_RECORD_VIA_GET,
   ].join(' '),
   discovery: documentWriteDiscovery,
   inputSchema: z.strictObject({
     title: z.string().min(1).max(255).describe('Document title.'),
-    body: z.string().min(1).describe('Document body.'),
-    contentType: contentTypeField,
+    body: z.string().min(1).describe('Document body in Markdown.'),
     suggestedTags: suggestedTagsField,
     visibility: visibilityField,
     guideHash: guideHashField,
@@ -307,7 +289,6 @@ const documentCreateSpec: McpWriteToolSpec = {
         definedFields({
           title: args.title,
           body: args.body,
-          contentType: args.contentType,
           suggestedTags: args.suggestedTags,
           visibility: args.visibility,
           guideHash: args.guideHash,
@@ -328,15 +309,14 @@ const documentUpdateSpec: McpWriteToolSpec = {
     TAG_POLICY,
     'Pass expectedUpdatedAt (from agentteams_document_get) so a concurrent edit is rejected rather than silently overwritten.',
     PROJECT_SCOPE,
-    'Returns summary: id, title, contentType, visibility, tags, suggestedTags, updatedAt, webUrl.',
+    'Returns the updated document summary: id, title, visibility, tags, suggestedTags, updatedAt, and webUrl.',
     FULL_RECORD_VIA_GET,
   ].join(' '),
   discovery: documentWriteDiscovery,
   inputSchema: z.strictObject({
     id: z.string().min(1).describe('Document id (bare uuid or agentteams_doc_-prefixed).'),
     title: z.string().min(1).max(255).optional().describe('New title.'),
-    body: z.string().min(1).optional().describe('New body; replaces whole body.'),
-    contentType: contentTypeField,
+    body: z.string().min(1).optional().describe('New body in Markdown. Replaces the whole body.'),
     suggestedTags: suggestedTagsField,
     visibility: visibilityField,
     expectedUpdatedAt: expectedUpdatedAtField,
@@ -353,7 +333,6 @@ const documentUpdateSpec: McpWriteToolSpec = {
         definedFields({
           title: args.title,
           body: args.body,
-          contentType: args.contentType,
           suggestedTags: args.suggestedTags,
           visibility: args.visibility,
           expectedUpdatedAt: args.expectedUpdatedAt,

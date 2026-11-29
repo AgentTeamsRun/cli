@@ -529,8 +529,7 @@ describe('agentteams_resolve MCP tool', () => {
     // 덜어내 255자 감소했다(guide_get hashOnly 추가 포함).
     // 2026-10-05 plan_get에 view(full/summary) 입력과 summary 용도 설명을 추가해
     // 403자 증가했다(minimal은 3,921자로 상한 4,000자 이내).
-    // 2026-11-28 document_list/create/update에 contentType 필드를 추가하고 document_get 설명을 정리해 301자 증가했다.
-    expect(withResolve.totalChars).toBe(70_962);
+    expect(withResolve.totalChars).toBe(70_661);
     process.stderr.write(`[agentteams_resolve budget] ${JSON.stringify({ delta, full: withResolve.totalChars })}\n`);
   });
 });

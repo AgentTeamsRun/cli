@@ -362,44 +362,6 @@ describe('mcp write tools', () => {
     );
   });
 
-  it('forwards optional contentType on document create and update and preserves it in summary', async () => {
-    const htmlEnvelope = {
-      data: {
-        ...documentEnvelope.data,
-        contentType: 'HTML',
-      },
-    };
-    const postSpy = jest.spyOn(axios, 'post').mockResolvedValue({ data: htmlEnvelope } as never);
-    const putSpy = jest.spyOn(axios, 'put').mockResolvedValue({ data: htmlEnvelope } as never);
-
-    const createCall = await callTool('agentteams_document_create', {
-      title: '대시보드',
-      body: '<h1>Metrics</h1>',
-      contentType: 'HTML',
-    });
-
-    expect(createCall.result?.isError).toBeFalsy();
-    expect(postSpy).toHaveBeenCalledWith(
-      documentsUrl,
-      { title: '대시보드', body: '<h1>Metrics</h1>', contentType: 'HTML' },
-      { headers },
-    );
-    expect(JSON.parse(createCall.result?.content[0].text).data.contentType).toBe('HTML');
-
-    const updateCall = await callTool('agentteams_document_update', {
-      id: 'doc-1',
-      body: '<svg><circle /></svg>',
-      contentType: 'SVG',
-    });
-
-    expect(updateCall.result?.isError).toBeFalsy();
-    expect(putSpy).toHaveBeenCalledWith(
-      `${documentsUrl}/doc-1`,
-      { body: '<svg><circle /></svg>', contentType: 'SVG' },
-      { headers },
-    );
-  });
-
   it('surfaces a server 409 as a tool error rather than killing the connection', async () => {
     jest.spyOn(axios, 'put').mockRejectedValue({
       isAxiosError: true,
