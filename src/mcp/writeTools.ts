@@ -40,6 +40,12 @@ import { resolveToolHeaders, type McpLocalToolSpec } from './localTools.js';
  */
 export interface McpWriteToolSpec extends McpLocalToolSpec {
   destructiveHint: boolean;
+  /**
+   * Delete tools only: ask the person to confirm before the handler runs, where
+   * a person can answer (see `deleteConfirmation.ts`). `targetArg` names the
+   * argument holding the id shown in the prompt.
+   */
+  deleteConfirmation?: { targetArg: string };
 }
 
 const guideOncePerSession = (kind: string) =>
@@ -53,6 +59,7 @@ const TAG_POLICY =
   'You cannot set confirmed tags. Anything you pass in suggestedTags is a suggestion for a human to confirm.';
 const PROJECT_SCOPE =
   'Scoped to the single project this MCP server is bound to. There is no projectId argument — a different project cannot be reached from here.';
+const DELETE_CONFIRMATION = 'Some clients ask the user to confirm; decline or cancel deletes nothing.';
 const FULL_RECORD_VIA_GET = 'Use the matching *_get tool when you need fields beyond this summary.';
 
 const guideHashField = z.string().min(1).optional().describe('guideHash from agentteams_guide_get.');
@@ -352,6 +359,7 @@ const documentUpdateSpec: McpWriteToolSpec = {
 const documentDeleteSpec: McpWriteToolSpec = {
   name: 'agentteams_document_delete',
   destructiveHint: true,
+  deleteConfirmation: { targetArg: 'id' },
   title: 'Delete AgentTeams Document',
   description: [
     'Delete a document from this project. This is destructive — the document disappears from the library for everyone.',
@@ -359,6 +367,7 @@ const documentDeleteSpec: McpWriteToolSpec = {
     'Without expectedUpdatedAt this is an unconditional delete: it removes the document even if someone edited it after you last read it.',
     'Pass expectedUpdatedAt (from agentteams_document_get) unless you intend that.',
     'Confirm with the user before deleting anything you did not just create.',
+    DELETE_CONFIRMATION,
     PROJECT_SCOPE,
   ].join(' '),
   discovery: documentWriteDiscovery,
@@ -680,12 +689,14 @@ const commentUpdateSpec: McpWriteToolSpec = {
 const commentDeleteSpec: McpWriteToolSpec = {
   name: 'agentteams_comment_delete',
   destructiveHint: true,
+  deleteConfirmation: { targetArg: 'commentId' },
   title: 'Delete AgentTeams Comment',
   description: [
     'Delete a root comment. This is destructive and takes the whole thread with it — every reply under it disappears too.',
     COMMENT_GUIDE_FIRST,
     'Without expectedUpdatedAt this is an unconditional delete: it removes the comment even if someone edited it after you last read it.',
     'Confirm with the user before deleting anything you did not just create.',
+    DELETE_CONFIRMATION,
     'This refuses a reply id — use agentteams_comment_reply_delete for a reply.',
     PROJECT_SCOPE,
   ].join(' '),
@@ -793,12 +804,14 @@ const commentReplyUpdateSpec: McpWriteToolSpec = {
 const commentReplyDeleteSpec: McpWriteToolSpec = {
   name: 'agentteams_comment_reply_delete',
   destructiveHint: true,
+  deleteConfirmation: { targetArg: 'replyId' },
   title: 'Delete AgentTeams Comment Reply',
   description: [
     'Delete a reply. This is destructive.',
     COMMENT_GUIDE_FIRST,
     'Without expectedUpdatedAt this is an unconditional delete: it removes the reply even if someone edited it after you last read it.',
     'Confirm with the user before deleting anything you did not just create.',
+    DELETE_CONFIRMATION,
     'This refuses a root comment id — use agentteams_comment_delete for a root comment.',
     PROJECT_SCOPE,
   ].join(' '),
@@ -935,6 +948,7 @@ const coActionUpdateSpec: McpWriteToolSpec = {
 const coActionDeleteSpec: McpWriteToolSpec = {
   name: 'agentteams_coaction_delete',
   destructiveHint: true,
+  deleteConfirmation: { targetArg: 'id' },
   title: 'Delete AgentTeams Co-Action',
   description: [
     'Delete a co-action from this project. This is destructive and cannot be undone.',
@@ -942,6 +956,7 @@ const coActionDeleteSpec: McpWriteToolSpec = {
     'Without expectedUpdatedAt this is an unconditional delete: it removes the co-action even if someone edited it after you last read it.',
     'Pass expectedUpdatedAt (from agentteams_coaction_get) unless you intend that.',
     'Confirm with the user before deleting anything you did not just create.',
+    DELETE_CONFIRMATION,
     PROJECT_SCOPE,
   ].join(' '),
   discovery: coActionWriteDiscovery,

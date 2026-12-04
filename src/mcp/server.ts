@@ -1,10 +1,29 @@
 import { createRequire } from 'node:module';
 import type { ToolProfile } from '@agentteams/context-tools';
-import { McpServer, ProtocolError, ProtocolErrorCode, ResourceTemplate } from '@modelcontextprotocol/server';
+import {
+  CLIENT_CAPABILITIES_META_KEY,
+  CLIENT_INFO_META_KEY,
+  inputRequired,
+  inputResponse,
+  McpServer,
+  ProtocolError,
+  ProtocolErrorCode,
+  ResourceTemplate,
+  type ServerContext,
+} from '@modelcontextprotocol/server';
 import { serveStdio, type StdioServerHandle } from '@modelcontextprotocol/server/stdio';
 import { SkillsExtension, type Skill, type SkillSource } from '@modelcontextprotocol/server/ext/skills';
+import { resolveSessionRunnerType } from '../utils/agentIdentity.js';
 import { handleError } from '../utils/errors.js';
 import { resolveMcpToolContext, type McpToolContext } from './context.js';
+import {
+  advertisesFormElicitation,
+  classifyDeleteConfirmation,
+  decideDeleteConfirmation,
+  deleteConfirmationRequest,
+  deleteRejectionMessage,
+  DELETE_CONFIRMATION_KEY,
+} from './deleteConfirmation.js';
 import { getResourceSpecs } from './resources.js';
 import { getProfileToolSpecs } from './catalog.js';
 import {
@@ -189,11 +208,13 @@ function registerTools(server: McpServer, context: McpToolContext, toolProfile: 
   const readTools = profileSpecs.readTools.map((spec) => ({
     ...spec,
     annotations: readAnnotations,
+    deleteConfirmation: undefined,
     invoke: (args: Record<string, unknown>) => spec.handler(args, client),
   }));
   const localTools = profileSpecs.localTools.map((spec) => ({
     ...spec,
     annotations: readAnnotations,
+    deleteConfirmation: undefined,
     invoke: (args: Record<string, unknown>) => spec.handler(args, context),
   }));
   const writeTools = profileSpecs.writeTools.map((spec) => ({
@@ -211,7 +232,11 @@ function registerTools(server: McpServer, context: McpToolContext, toolProfile: 
         inputSchema: spec.inputSchema,
         annotations: spec.annotations,
       },
-      async (args: unknown) => {
+      async (args: unknown, ctx: ServerContext) => {
+        if (spec.deleteConfirmation) {
+          const gate = confirmDelete(server, ctx, spec.name, args as Record<string, unknown>, spec.deleteConfirmation);
+          if (gate) return gate;
+        }
         try {
           // The SDK has already validated `args` against `spec.inputSchema`
           // before this callback runs, so the record cast is safe.
@@ -227,6 +252,70 @@ function registerTools(server: McpServer, context: McpToolContext, toolProfile: 
       },
     );
   }
+}
+
+/**
+ * The delete confirmation gate (`deleteConfirmation.ts` decides when and how).
+ * Returns the result to send instead of running the handler, or undefined to
+ * let the delete run: gate off, or the person accepted with `confirm: true`.
+ *
+ * MRTR only — `inputRequired` round trips on 2026-07-28 and the SDK's legacy
+ * shim turns the same return into `elicitation/create` on 2025-11-25.
+ */
+function confirmDelete(
+  server: McpServer,
+  ctx: ServerContext,
+  toolName: string,
+  args: Record<string, unknown>,
+  { targetArg }: { targetArg: string },
+) {
+  const client = describeClient(server, ctx);
+  const decision = decideDeleteConfirmation({
+    elicitationFormAdvertised: advertisesFormElicitation(client.capabilities),
+    isRunnerSession: resolveSessionRunnerType() !== undefined,
+    clientName: client.name,
+  });
+  if (!decision.confirm) {
+    writeDiagnostic(`delete confirmation off tool=${toolName} reason=${decision.reason}`);
+    return undefined;
+  }
+
+  const response = inputResponse(ctx.mcpReq.inputResponses, DELETE_CONFIRMATION_KEY);
+  if (response.kind === 'missing') {
+    writeDiagnostic(`delete confirmation requested tool=${toolName}`);
+    return inputRequired({
+      inputRequests: {
+        [DELETE_CONFIRMATION_KEY]: inputRequired.elicit(deleteConfirmationRequest(toolName, String(args[targetArg]))),
+      },
+    });
+  }
+  const outcome = classifyDeleteConfirmation(response);
+  writeDiagnostic(`delete confirmation outcome tool=${toolName} outcome=${outcome}`);
+  if (outcome === 'accepted') return undefined;
+  return { content: [{ type: 'text' as const, text: deleteRejectionMessage(outcome) }], isError: true };
+}
+
+/** The first protocol revision that carries client identity in a per-request envelope. */
+const MODERN_PROTOCOL_VERSION = '2026-07-28';
+
+/**
+ * The client's capabilities and name, read from where this connection's era
+ * keeps them, as the SDK's own input-request check does: the per-request
+ * envelope on 2026-07-28, the `initialize` handshake before it. Choosing by
+ * envelope presence instead would let a legacy client's stray `_meta` keys
+ * disagree with the capabilities the SDK shim enforces.
+ */
+function describeClient(server: McpServer, ctx: ServerContext): { capabilities: unknown; name: string | undefined } {
+  const modern = (server.server.getNegotiatedProtocolVersion() ?? '') >= MODERN_PROTOCOL_VERSION;
+  if (modern) {
+    const envelope = ctx.mcpReq.envelope as Record<string, unknown> | undefined;
+    const info = envelope?.[CLIENT_INFO_META_KEY] as { name?: unknown } | undefined;
+    return {
+      capabilities: envelope?.[CLIENT_CAPABILITIES_META_KEY],
+      name: typeof info?.name === 'string' ? info.name : undefined,
+    };
+  }
+  return { capabilities: server.server.getClientCapabilities(), name: server.server.getClientVersion()?.name };
 }
 
 /**
