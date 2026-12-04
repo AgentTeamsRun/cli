@@ -1,5 +1,8 @@
 import { describe, it, expect, afterEach, jest } from '@jest/globals';
 import axios from 'axios';
+import { z } from 'zod';
+import { AjvJsonSchemaValidator } from '@modelcontextprotocol/server/validators/ajv';
+import { getProfileToolSpecs } from '../src/mcp/catalog.js';
 import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { serveStdio, type StdioServerHandle } from '@modelcontextprotocol/server/stdio';
 import { createMcpServer, SEARCH_TOOL_NAME, type McpToolContext } from '../src/commands/mcp.js';
@@ -84,6 +87,21 @@ function connect(): { client: ReturnType<typeof createTestClient>; handle: Stdio
   return { client: createTestClient(clientTransport), handle };
 }
 
+function expectFullCatalog(response: JsonRpcResponse) {
+  expect(response.error).toBeUndefined();
+  const tools = response.result?.tools;
+  const { readTools, localTools, writeTools } = getProfileToolSpecs('full');
+  const specs = [...readTools, ...localTools, ...writeTools];
+  expect(tools).toHaveLength(44);
+  expect(tools.map((tool: { name: string }) => tool.name)).toEqual(specs.map(({ name }) => name));
+  const ajv = new AjvJsonSchemaValidator();
+  for (const [index, spec] of specs.entries()) {
+    const schema = tools[index].inputSchema;
+    expect(schema).toEqual(z.toJSONSchema(spec.inputSchema, { io: 'input', target: 'draft-2020-12' }));
+    expect(ajv.getValidator(schema)(null).valid).toBe(false);
+  }
+}
+
 describe('agentteams mcp stdio server', () => {
   let openHandle: StdioServerHandle | undefined;
 
@@ -105,8 +123,7 @@ describe('agentteams mcp stdio server', () => {
 
     const list = await client.request('tools/list', { _meta: MODERN_META });
 
-    expect(list.error).toBeUndefined();
-    expect(Array.isArray(list.result?.tools)).toBe(true);
+    expectFullCatalog(list);
   });
 
   it('serves the legacy revision (2025-11-25) via initialize', async () => {
@@ -129,8 +146,7 @@ describe('agentteams mcp stdio server', () => {
 
     const list = await client.request('tools/list', {});
 
-    expect(list.error).toBeUndefined();
-    expect(Array.isArray(list.result?.tools)).toBe(true);
+    expectFullCatalog(list);
   });
 
   it('exposes agentteams_search with the backend input contract', async () => {
@@ -191,7 +207,8 @@ describe('agentteams mcp stdio server', () => {
     });
 
     expect(call.error).toBeUndefined();
-    expect(JSON.parse(call.result?.content[0].text).meta.total).toBe(1);
+    expect(call.result?.isError).toBeFalsy();
+    expect(JSON.parse(call.result?.content[0].text)).toEqual(searchResponse);
   });
 
   it('returns a tool error for an invalid type and keeps serving', async () => {

@@ -38,7 +38,9 @@ import { resolveToolHeaders, type McpLocalToolSpec } from './localTools.js';
  * read package stays read-only. No MCP SDK import belongs here — `server.ts` is
  * the only adapter (see `test/mcp-boundary.test.ts`).
  */
-export type McpWriteToolSpec = McpLocalToolSpec;
+export interface McpWriteToolSpec extends McpLocalToolSpec {
+  destructiveHint: boolean;
+}
 
 const guideOncePerSession = (kind: string) =>
   `Read agentteams_guide_get("${kind}") once per session and follow it; reuse its guideHash until GUIDE_OUTDATED.`;
@@ -261,6 +263,7 @@ const validateCodeReviewCancellation = (args: Record<string, unknown>) => {
 
 const documentCreateSpec: McpWriteToolSpec = {
   name: 'agentteams_document_create',
+  destructiveHint: false,
   title: 'Create AgentTeams Document',
   description: [
     'Create a document in this project’s document library.',
@@ -302,6 +305,7 @@ const documentCreateSpec: McpWriteToolSpec = {
 
 const documentUpdateSpec: McpWriteToolSpec = {
   name: 'agentteams_document_update',
+  destructiveHint: true,
   title: 'Update AgentTeams Document',
   description: [
     'Update an existing document in this project. Only the fields you pass are changed.',
@@ -347,6 +351,7 @@ const documentUpdateSpec: McpWriteToolSpec = {
 
 const documentDeleteSpec: McpWriteToolSpec = {
   name: 'agentteams_document_delete',
+  destructiveHint: true,
   title: 'Delete AgentTeams Document',
   description: [
     'Delete a document from this project. This is destructive — the document disappears from the library for everyone.',
@@ -382,6 +387,7 @@ const linkedDocumentIdField = z.string().min(1).describe('Document id (bare uuid
 // agentWriteContract 헬퍼를 쓰지 않아 guideHash·idempotencyKey를 보내도 무시된다. 그래서 둘 다 노출하지 않는다.
 const planDocumentLinkSpec: McpWriteToolSpec = {
   name: 'agentteams_plan_document_link',
+  destructiveHint: false,
   title: 'Link AgentTeams Document to Plan',
   description: [
     'Link a document from this project’s document library to a plan, so the plan shows it under its linked items.',
@@ -418,6 +424,7 @@ const planDocumentLinkSpec: McpWriteToolSpec = {
 
 const planDocumentUnlinkSpec: McpWriteToolSpec = {
   name: 'agentteams_plan_document_unlink',
+  destructiveHint: true,
   title: 'Unlink AgentTeams Document from Plan',
   description: [
     'Remove the link between a plan and a document. The document itself is not deleted.',
@@ -541,6 +548,7 @@ function resolveCommentParent(args: Record<string, unknown>): CommentParentKey {
 
 const commentCreateSpec: McpWriteToolSpec = {
   name: 'agentteams_comment_create',
+  destructiveHint: false,
   title: 'Create AgentTeams Comment',
   description: [
     'Add a root comment to a plan, a plan task, a document, or a code-review finding.',
@@ -625,6 +633,7 @@ const commentCreateSpec: McpWriteToolSpec = {
 
 const commentUpdateSpec: McpWriteToolSpec = {
   name: 'agentteams_comment_update',
+  destructiveHint: true,
   title: 'Update AgentTeams Comment',
   description: [
     'Edit a root comment. Only the author may edit; this refuses a reply id (use agentteams_comment_reply_update).',
@@ -670,6 +679,7 @@ const commentUpdateSpec: McpWriteToolSpec = {
 
 const commentDeleteSpec: McpWriteToolSpec = {
   name: 'agentteams_comment_delete',
+  destructiveHint: true,
   title: 'Delete AgentTeams Comment',
   description: [
     'Delete a root comment. This is destructive and takes the whole thread with it — every reply under it disappears too.',
@@ -705,6 +715,7 @@ const commentDeleteSpec: McpWriteToolSpec = {
 
 const commentReplyCreateSpec: McpWriteToolSpec = {
   name: 'agentteams_comment_reply_create',
+  destructiveHint: false,
   title: 'Reply to an AgentTeams Comment',
   description: [
     'Add a reply to a root comment. The reply inherits the root comment’s target; you do not choose one.',
@@ -742,6 +753,7 @@ const commentReplyCreateSpec: McpWriteToolSpec = {
 
 const commentReplyUpdateSpec: McpWriteToolSpec = {
   name: 'agentteams_comment_reply_update',
+  destructiveHint: true,
   title: 'Update AgentTeams Comment Reply',
   description: [
     'Edit a reply. Only the author may edit; this refuses a root comment id (use agentteams_comment_update).',
@@ -780,6 +792,7 @@ const commentReplyUpdateSpec: McpWriteToolSpec = {
 
 const commentReplyDeleteSpec: McpWriteToolSpec = {
   name: 'agentteams_comment_reply_delete',
+  destructiveHint: true,
   title: 'Delete AgentTeams Comment Reply',
   description: [
     'Delete a reply. This is destructive.',
@@ -815,6 +828,8 @@ const commentReplyDeleteSpec: McpWriteToolSpec = {
 
 const coActionCreateSpec: McpWriteToolSpec = {
   name: 'agentteams_coaction_create',
+  // 새 코액션이 대상의 기존 coActionId 연결을 교체할 수 있다.
+  destructiveHint: true,
   title: 'Create AgentTeams Co-Action',
   description: [
     'Create a co-action (handoff record) in this project.',
@@ -873,6 +888,7 @@ const coActionCreateSpec: McpWriteToolSpec = {
 
 const coActionUpdateSpec: McpWriteToolSpec = {
   name: 'agentteams_coaction_update',
+  destructiveHint: true,
   title: 'Update AgentTeams Co-Action',
   description: [
     'Update an existing co-action, including status transitions such as OPEN → CLOSED.',
@@ -918,6 +934,7 @@ const coActionUpdateSpec: McpWriteToolSpec = {
 
 const coActionDeleteSpec: McpWriteToolSpec = {
   name: 'agentteams_coaction_delete',
+  destructiveHint: true,
   title: 'Delete AgentTeams Co-Action',
   description: [
     'Delete a co-action from this project. This is destructive and cannot be undone.',
@@ -953,6 +970,7 @@ const coActionDeleteSpec: McpWriteToolSpec = {
 
 const postMortemCreateSpec: McpWriteToolSpec = {
   name: 'agentteams_postmortem_create',
+  destructiveHint: false,
   title: 'Create AgentTeams Post-Mortem',
   description: [
     'Create a plan-linked post-mortem or a standalone service-incident post-mortem. Create one only when a reproducible or systematic failure delayed or blocked the work and there is a preventable cause.',
@@ -1001,6 +1019,7 @@ const postMortemCreateSpec: McpWriteToolSpec = {
 
 const postMortemUpdateSpec: McpWriteToolSpec = {
   name: 'agentteams_postmortem_update',
+  destructiveHint: true,
   title: 'Update AgentTeams Post-Mortem',
   description: [
     'Update an existing post-mortem. Only the fields you pass are changed.',
@@ -1046,6 +1065,8 @@ const postMortemUpdateSpec: McpWriteToolSpec = {
 
 const codeReviewCreateSpec: McpWriteToolSpec = {
   name: 'agentteams_codereview_create',
+  // 원본 완료보고서를 지정하면 해당 보고서의 reviewStatus도 갱신한다.
+  destructiveHint: true,
   title: 'Create AgentTeams Code Review',
   description: [
     'Create a code review for local diffs, git commit ranges, or pull requests. Findings can be supplied upfront when already known.',
@@ -1150,6 +1171,7 @@ const codeReviewCreateSpec: McpWriteToolSpec = {
 
 const codeReviewUpdateSpec: McpWriteToolSpec = {
   name: 'agentteams_codereview_update',
+  destructiveHint: true,
   title: 'Update AgentTeams Code Review',
   description: [
     'Update an existing code review metadata or cancel a pending code review.',
@@ -1231,6 +1253,7 @@ const codeReviewUpdateSpec: McpWriteToolSpec = {
 
 const codeReviewFindingStatusSetSpec: McpWriteToolSpec = {
   name: 'agentteams_codereview_finding_status_set',
+  destructiveHint: true,
   title: 'Set AgentTeams Code Review Finding Status',
   description: [
     'Change the status of a single code review finding (DISMISSED to dismiss, OPEN to undismiss, RESOLVED to mark resolved).',
