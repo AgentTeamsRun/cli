@@ -1,11 +1,20 @@
 import { createRequire } from 'node:module';
 import type { ToolProfile } from '@agentteams/context-tools';
-import { McpServer, ResourceTemplate } from '@modelcontextprotocol/server';
+import { McpServer, ProtocolError, ProtocolErrorCode, ResourceTemplate } from '@modelcontextprotocol/server';
 import { serveStdio, type StdioServerHandle } from '@modelcontextprotocol/server/stdio';
+import { SkillsExtension, type Skill, type SkillSource } from '@modelcontextprotocol/server/ext/skills';
 import { handleError } from '../utils/errors.js';
 import { resolveMcpToolContext, type McpToolContext } from './context.js';
 import { getResourceSpecs } from './resources.js';
 import { getProfileToolSpecs } from './catalog.js';
+import {
+  createProjectSkillCatalog,
+  parseSkillFileUri,
+  skillFileUri,
+  SKILL_ENTRY_FILE,
+  SKILL_URI_PREFIX,
+  type ProjectSkill,
+} from './skillSource.js';
 import { createCliContextToolsClient } from './tools.js';
 import { parseToolProfile } from './toolProfile.js';
 
@@ -13,6 +22,22 @@ const require = createRequire(import.meta.url);
 const pkg = require('../../package.json') as { version: string };
 
 export const MCP_SERVER_NAME = '@agentteams/cli';
+
+/**
+ * Cache hints for the 2026-07-28 results that cannot change while this process
+ * lives: the tool and resource-template catalogs are fixed by the CLI version
+ * and tool profile at startup, and nothing sends list-changed notifications.
+ * `private`, not `public`: stdio has no shared cache to benefit, and it spares
+ * re-proving that no project binding leaks into these results.
+ * `resources/read` is deliberately absent — it carries project data, so it keeps
+ * the SDK default (`ttlMs: 0`, `private`). 2025-era responses are untouched.
+ */
+const STATIC_LIST_CACHE_HINT = { ttlMs: 3_600_000, cacheScope: 'private' } as const;
+export const MCP_CACHE_HINTS = {
+  'server/discover': STATIC_LIST_CACHE_HINT,
+  'tools/list': STATIC_LIST_CACHE_HINT,
+  'resources/templates/list': STATIC_LIST_CACHE_HINT,
+};
 
 /**
  * Build one MCP server instance. `serveStdio` calls this per connection (and
@@ -30,10 +55,123 @@ export function createMcpServer(
 ): McpServer {
   // Tools (read + document writes) plus single-entity resource templates.
   // Prompts and Extensions stay out of scope.
-  const server = new McpServer({ name: MCP_SERVER_NAME, version }, { capabilities: { tools: {}, resources: {} } });
+  const server = new McpServer(
+    { name: MCP_SERVER_NAME, version },
+    { capabilities: { tools: {}, resources: {} }, cacheHints: MCP_CACHE_HINTS },
+  );
   registerTools(server, context, toolProfile);
   registerResources(server, context, toolProfile);
+  attachProjectSkills(server, context, toolProfile);
   return server;
+}
+
+const SKILL_READ_TOOL_NAME = 'agentteams_skill_get';
+
+/**
+ * SEP-2640 / Agent Skills rules that are stricter than the skill API's. The
+ * slug doubles as the frontmatter `name`, so a slug the API accepts but the
+ * spec forbids (`a--b`) cannot be served; a long description is shortened.
+ */
+const SKILL_NAME_PATTERN = /^[\da-z]+(?:-[\da-z]+)*$/;
+const SKILL_NAME_MAX_LENGTH = 64;
+const SKILL_DESCRIPTION_MAX_CHARACTERS = 1024;
+/** A `skills/list` cursor is the API page number; see `attachProjectSkills`. */
+const SKILL_LIST_CURSOR_PATTERN = /^[1-9]\d*$/;
+
+/** Why the spec cannot carry this skill, or undefined when it can. */
+function unservableSkillReason(skill: ProjectSkill): string | undefined {
+  if (skill.slug.length > SKILL_NAME_MAX_LENGTH || !SKILL_NAME_PATTERN.test(skill.slug)) {
+    return 'slug is not a valid Agent Skills name (lowercase letters, digits and single hyphens, at most 64)';
+  }
+  if (skill.description.trim() === '') return 'description is empty';
+  return undefined;
+}
+
+/** At most 1024 Unicode characters, cut on a code point boundary with a trailing ellipsis. */
+function fitDescription(description: string): string {
+  const characters = Array.from(description);
+  if (characters.length <= SKILL_DESCRIPTION_MAX_CHARACTERS) return description;
+  return `${characters.slice(0, SKILL_DESCRIPTION_MAX_CHARACTERS - 1).join('')}…`;
+}
+
+/**
+ * Serve project skills through the experimental Skills extension (SEP-2640),
+ * gated like resources: only profiles that already expose skill reads get it.
+ * Skills are not tools, so the tool catalog and its size budget are unchanged.
+ * Cache hints stay at the extension default (`ttlMs: 0`, `private`) because the
+ * entries are project data.
+ *
+ * Entries are checked here rather than left to the extension, which would drop
+ * an invalid skill from `skills/list` and fail `skills/get` with an internal
+ * error: a skill the spec cannot carry is left out on purpose (with a stderr
+ * diagnostic) and `skills/get` reports it as not found.
+ *
+ * Cursors are API page numbers over a list ordered by `updatedAt`, so a skill
+ * edited while a client pages through more than one page (over 100 skills) can
+ * be skipped or repeated. Acceptable for the proof of concept.
+ */
+function attachProjectSkills(server: McpServer, context: McpToolContext, toolProfile: ToolProfile): void {
+  const exposesSkills = getProfileToolSpecs(toolProfile).readTools.some(({ name }) => name === SKILL_READ_TOOL_NAME);
+  if (!exposesSkills) return;
+
+  const catalog = createProjectSkillCatalog(context);
+  // Failures surface as a JSON-RPC error for that one request; the connection survives.
+  const translated = async <T>(run: () => Promise<T>): Promise<T> => {
+    try {
+      return await run();
+    } catch (error) {
+      throw new Error(handleError(error, { apiUrl: context.apiUrl }));
+    }
+  };
+  const toEntry = (skill: ProjectSkill): Skill | undefined => {
+    const reason = unservableSkillReason(skill);
+    if (reason) {
+      writeDiagnostic(`skills: not serving "${skill.slug}" over MCP: ${reason}`);
+      return undefined;
+    }
+    return {
+      uri: skillFileUri(skill.slug, SKILL_ENTRY_FILE),
+      frontmatter: { name: skill.slug, description: fitDescription(skill.description) },
+      resources: skill.files.map((file) => ({
+        uri: skillFileUri(skill.slug, file.relativePath),
+        digest: `sha256:${file.sha256}`,
+        size: file.sizeBytes,
+      })),
+    };
+  };
+
+  const source: SkillSource = {
+    list: async ({ cursor }) => {
+      if (cursor !== undefined && !SKILL_LIST_CURSOR_PATTERN.test(cursor)) {
+        throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Invalid skills/list cursor: ${cursor}`);
+      }
+      return translated(async () => {
+        const result = await catalog.listPage(cursor === undefined ? 1 : Number(cursor));
+        return {
+          skills: result.skills.map(toEntry).filter((entry): entry is Skill => entry !== undefined),
+          ...(result.nextPage ? { nextCursor: String(result.nextPage) } : {}),
+        };
+      });
+    },
+    get: (uri) =>
+      translated(async () => {
+        const parsed = parseSkillFileUri(uri);
+        if (!parsed || parsed.relativePath !== SKILL_ENTRY_FILE) return undefined;
+        const skill = await catalog.findBySlug(parsed.slug);
+        return skill ? toEntry(skill) : undefined;
+      }),
+    read: (uri) =>
+      translated(async () => {
+        const parsed = parseSkillFileUri(uri);
+        return parsed ? catalog.readFile(parsed.slug, parsed.relativePath) : undefined;
+      }),
+  };
+
+  new SkillsExtension({
+    source,
+    baseUri: SKILL_URI_PREFIX,
+    onWarning: ({ path, message }) => writeDiagnostic(`skills warning ${path}: ${message}`),
+  }).attach(server);
 }
 
 /**

@@ -7,9 +7,13 @@ import { connect, discover, initializeLegacy, MODERN_META, TEST_TOOL_CONTEXT } f
 const { apiUrl, projectId } = TEST_TOOL_CONTEXT;
 
 const EXPECTED_TEMPLATES = ['agentteams://plan/{id}', 'agentteams://document/{id}', 'agentteams://convention/{id}'];
+// Registered by the Skills extension for reading skill files; only profiles that
+// expose skill reads attach it (see test/mcp-skills.test.ts).
+const SKILL_FILE_TEMPLATE = 'skill://{+path}';
+const EXPECTED_FULL_TEMPLATES = [...EXPECTED_TEMPLATES, SKILL_FILE_TEMPLATE];
 const EXPECTED_PROFILE_TEMPLATES: Record<ToolProfile, string[]> = {
-  full: EXPECTED_TEMPLATES,
-  read: EXPECTED_TEMPLATES,
+  full: EXPECTED_FULL_TEMPLATES,
+  read: EXPECTED_FULL_TEMPLATES,
   documents: ['agentteams://document/{id}'],
   comments: [],
   // `minimal` carries plan_get and document_get, so their templates come along and the
@@ -48,7 +52,7 @@ describe('mcp read resources', () => {
     jest.restoreAllMocks();
   });
 
-  it('lists exactly the three URI templates on the modern path', async () => {
+  it('lists exactly the three entity URI templates plus the skill file template on the modern path', async () => {
     const { client, handle } = connect();
     openHandle = handle;
 
@@ -57,8 +61,8 @@ describe('mcp read resources', () => {
 
     expect(list.error).toBeUndefined();
     const templates = (list.result?.resourceTemplates ?? []).map((entry: any) => entry.uriTemplate);
-    expect(templates).toHaveLength(3);
-    expect(templates).toEqual(expect.arrayContaining(EXPECTED_TEMPLATES));
+    expect(templates).toHaveLength(4);
+    expect(templates).toEqual(expect.arrayContaining(EXPECTED_FULL_TEMPLATES));
     const descriptions = list.result?.resourceTemplates ?? [];
     expect(descriptions.find((entry: any) => entry.name === 'agentteams-plan').description).toContain('documentLinks');
     expect(descriptions.find((entry: any) => entry.name === 'agentteams-document').description).toContain(
@@ -95,7 +99,7 @@ describe('mcp read resources', () => {
     expect(read.error).toBeDefined();
   });
 
-  it('lists the same three templates on the legacy path and keeps resources/list empty', async () => {
+  it('lists the same templates on the legacy path and keeps resources/list empty', async () => {
     const { client, handle } = connect();
     openHandle = handle;
 
@@ -104,8 +108,8 @@ describe('mcp read resources', () => {
 
     expect(templateList.error).toBeUndefined();
     const templates = (templateList.result?.resourceTemplates ?? []).map((entry: any) => entry.uriTemplate);
-    expect(templates).toHaveLength(3);
-    expect(templates).toEqual(expect.arrayContaining(EXPECTED_TEMPLATES));
+    expect(templates).toHaveLength(4);
+    expect(templates).toEqual(expect.arrayContaining(EXPECTED_FULL_TEMPLATES));
 
     // Dynamic templates advertise no enumerable instances: full entity
     // enumeration stays a search/list-tool concern.
