@@ -47,22 +47,31 @@ export function createMcpServer(
 function registerTools(server: McpServer, context: McpToolContext, toolProfile: ToolProfile): void {
   const client = createCliContextToolsClient(context);
   const profileSpecs = getProfileToolSpecs(toolProfile);
+  const readAnnotations = { readOnlyHint: true, destructiveHint: false };
   const readTools = profileSpecs.readTools.map((spec) => ({
     ...spec,
+    annotations: readAnnotations,
     invoke: (args: Record<string, unknown>) => spec.handler(args, client),
   }));
-  const contextTools = [...profileSpecs.localTools, ...profileSpecs.writeTools].map((spec) => ({
+  const localTools = profileSpecs.localTools.map((spec) => ({
     ...spec,
+    annotations: readAnnotations,
+    invoke: (args: Record<string, unknown>) => spec.handler(args, context),
+  }));
+  const writeTools = profileSpecs.writeTools.map((spec) => ({
+    ...spec,
+    annotations: { readOnlyHint: false, destructiveHint: spec.destructiveHint },
     invoke: (args: Record<string, unknown>) => spec.handler(args, context),
   }));
 
-  for (const spec of [...readTools, ...contextTools]) {
+  for (const spec of [...readTools, ...localTools, ...writeTools]) {
     server.registerTool(
       spec.name,
       {
         title: spec.title,
         description: spec.description,
         inputSchema: spec.inputSchema,
+        annotations: spec.annotations,
       },
       async (args: unknown) => {
         try {

@@ -1,6 +1,8 @@
 import { describe, expect, it } from '@jest/globals';
 import { getContextToolSpecs, measureToolDefinitionBudget, TOOL_PROFILES } from '@agentteams/context-tools';
 import { z } from 'zod';
+import type { Tool } from '@modelcontextprotocol/server';
+import { connect, discover, MODERN_META, TEST_TOOL_CONTEXT } from './helpers/mcp.js';
 import { getProfileToolSpecs, getUnionFreeToolProfiles } from '../src/mcp/catalog.js';
 
 const definitionOf = (spec: { name: string; title?: string; description: string; inputSchema: z.ZodType }) => ({
@@ -46,4 +48,62 @@ describe('mcp catalog size after stage 4 write tools', () => {
     expect(byProfile.full?.totalChars).toBeLessThan(71_000);
     expect(byProfile.minimal?.totalChars).toBeLessThan(4_000);
   });
+});
+
+const readOnlyTools = [...getContextToolSpecs().map(({ name }) => name), 'agentteams_guide_get', 'agentteams_resolve'];
+const additiveWrites = [
+  'agentteams_document_create',
+  'agentteams_plan_document_link',
+  'agentteams_comment_create',
+  'agentteams_comment_reply_create',
+  'agentteams_postmortem_create',
+];
+const deletes = [
+  'agentteams_document_delete',
+  'agentteams_comment_delete',
+  'agentteams_comment_reply_delete',
+  'agentteams_coaction_delete',
+];
+const otherDestructiveWrites = [
+  'agentteams_document_update',
+  'agentteams_plan_document_unlink',
+  'agentteams_comment_update',
+  'agentteams_comment_reply_update',
+  'agentteams_coaction_create',
+  'agentteams_coaction_update',
+  'agentteams_postmortem_update',
+  'agentteams_codereview_create',
+  'agentteams_codereview_update',
+  'agentteams_codereview_finding_status_set',
+];
+
+it.each(TOOL_PROFILES)('advertises tool effects and measures annotation size in %s', async (profile) => {
+  const { client, handle } = connect(TEST_TOOL_CONTEXT, profile);
+  try {
+    await discover(client);
+    const response = await client.request('tools/list', { _meta: MODERN_META });
+    expect(response.error).toBeUndefined();
+    const tools: Tool[] = response.result?.tools;
+    if (profile === 'full') {
+      const expectedNames = [...readOnlyTools, ...additiveWrites, ...deletes, ...otherDestructiveWrites];
+      expect(tools.map(({ name }) => name).sort()).toEqual(expectedNames.sort());
+    }
+    for (const tool of tools) {
+      expect(tool.annotations).toEqual({
+        readOnlyHint: readOnlyTools.includes(tool.name),
+        destructiveHint: deletes.includes(tool.name) || otherDestructiveWrites.includes(tool.name),
+      });
+      if (deletes.includes(tool.name)) {
+        expect(tool.description).toContain('Confirm with the user before deleting');
+        expect(tool.description).toContain('Without expectedUpdatedAt this is an unconditional delete');
+      }
+    }
+    const totalChars = JSON.stringify(tools).length;
+    const withoutHints = tools.map(({ annotations: _annotations, ...definition }) => definition);
+    const addedChars = totalChars - JSON.stringify(withoutHints).length;
+    expect(addedChars).toBeGreaterThan(0);
+    process.stderr.write(`[mcp tools/list] ${JSON.stringify({ profile, totalChars, addedChars })}\n`);
+  } finally {
+    await handle.close();
+  }
 });
