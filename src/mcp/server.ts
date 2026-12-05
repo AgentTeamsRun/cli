@@ -25,6 +25,7 @@ import {
   DELETE_CONFIRMATION_KEY,
 } from './deleteConfirmation.js';
 import { getResourceSpecs } from './resources.js';
+import { localSkillCopies } from './skillLocalCopies.js';
 import { getProfileToolSpecs } from './catalog.js';
 import {
   createProjectSkillCatalog,
@@ -125,6 +126,9 @@ function fitDescription(description: string): string {
  * error: a skill the spec cannot carry is left out on purpose (with a stderr
  * diagnostic) and `skills/get` reports it as not found.
  *
+ * `skills/list` also leaves out skills the client already has as local synced
+ * copies (`skillLocalCopies.ts`); `skills/get` and file reads still serve them.
+ *
  * Cursors are API page numbers over a list ordered by `updatedAt`, so a skill
  * edited while a client pages through more than one page (over 100 skills) can
  * be skipped or repeated. Acceptable for the proof of concept.
@@ -159,15 +163,34 @@ function attachProjectSkills(server: McpServer, context: McpToolContext, toolPro
     };
   };
 
+  /**
+   * Drop entries the client already loads from a local copy (they would show
+   * twice; see `skillLocalCopies.ts`). Runs on validated entries only, so an
+   * unservable slug never reaches the file probe. One diagnostic line per call.
+   */
+  const withoutLocalCopies = (entries: Skill[], lookup: ReturnType<typeof localSkillCopies>): Skill[] => {
+    const omitted = new Map<string, string[]>();
+    const kept = entries.filter(({ frontmatter: { name } }) => {
+      const reason = lookup(name);
+      if (reason) omitted.set(reason, [...(omitted.get(reason) ?? []), name]);
+      return reason === undefined;
+    });
+    for (const [reason, names] of omitted) {
+      writeDiagnostic(`skills: not listing ${names.length} (${reason}): ${names.join(', ')}`);
+    }
+    return kept;
+  };
+
   const source: SkillSource = {
-    list: async ({ cursor }) => {
+    list: async ({ cursor }, ctx) => {
       if (cursor !== undefined && !SKILL_LIST_CURSOR_PATTERN.test(cursor)) {
         throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Invalid skills/list cursor: ${cursor}`);
       }
       return translated(async () => {
         const result = await catalog.listPage(cursor === undefined ? 1 : Number(cursor));
+        const entries = result.skills.map(toEntry).filter((entry): entry is Skill => entry !== undefined);
         return {
-          skills: result.skills.map(toEntry).filter((entry): entry is Skill => entry !== undefined),
+          skills: withoutLocalCopies(entries, localSkillCopies(context.projectRoot, describeClient(server, ctx).name)),
           ...(result.nextPage ? { nextCursor: String(result.nextPage) } : {}),
         };
       });

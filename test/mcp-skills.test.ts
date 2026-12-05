@@ -1,5 +1,8 @@
-import { describe, it, expect, afterEach, jest } from '@jest/globals';
+import { describe, it, expect, afterEach, beforeEach, jest } from '@jest/globals';
 import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import axios from 'axios';
 import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { serveStdio, type StdioServerHandle } from '@modelcontextprotocol/server/stdio';
@@ -334,6 +337,180 @@ describe('mcp project skills (Skills extension PoC)', () => {
     expect(description.endsWith('…')).toBe(true);
     expect(get.error?.code).toBe(-32602);
     expect(stderr.mock.calls.map(([line]) => String(line)).join('')).toContain('not serving "a--b"');
+  });
+
+  describe('local synced copies', () => {
+    const LEGACY = '2025-11-25';
+    const MODERN = '2026-07-28';
+    type Era = typeof LEGACY | typeof MODERN;
+    let projectRoot: string;
+
+    /**
+     * `dev-cli`: synced, with the `.claude/` mirror. `odd-paths`: synced, but
+     * only to mirrors Claude Code does not read. `long-desc`: not synced.
+     */
+    beforeEach(() => {
+      projectRoot = mkdtempSync(join(tmpdir(), 'mcp-skills-local-'));
+      mkdirSync(join(projectRoot, '.claude', 'skills', 'dev-cli'), { recursive: true });
+      writeFileSync(join(projectRoot, '.claude', 'skills', 'dev-cli', 'SKILL.md'), SKILL_MD);
+    });
+
+    afterEach(() => {
+      rmSync(projectRoot, { recursive: true, force: true });
+    });
+
+    function writeManifest(slugs: string[]) {
+      mkdirSync(join(projectRoot, '.agentteams'), { recursive: true });
+      const entries = slugs.map((slug) => ({
+        skillId: `id-${slug}`,
+        slug,
+        version: '1',
+        mirrorPaths: [`.agents/skills/${slug}/SKILL.md`],
+      }));
+      writeFileSync(
+        join(projectRoot, '.agentteams', 'skills.manifest.json'),
+        JSON.stringify({ version: 2, generatedAt: '2026-12-05T00:00:00.000Z', entries }),
+      );
+    }
+
+    /** A connection in either era that names itself `clientName` (none when undefined). */
+    async function connectAs(era: Era, clientName: string | undefined, context: McpToolContext) {
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      const handle = serveStdio(() => createMcpServer(context, '9.9.9'), { transport: serverTransport });
+      const pending = new Map<number, (response: JsonRpcResponse) => void>();
+      let nextId = 1;
+      clientTransport.onmessage = (raw: unknown) => {
+        const message = raw as JsonRpcResponse;
+        const resolve = typeof message?.id === 'number' ? pending.get(message.id) : undefined;
+        if (resolve) {
+          pending.delete(message.id);
+          resolve(message);
+        }
+      };
+      const send = (method: string, params: Record<string, unknown>) =>
+        new Promise<JsonRpcResponse>((resolve) => {
+          const id = nextId++;
+          pending.set(id, resolve);
+          void clientTransport.send({ jsonrpc: '2.0', id, method, params } as never);
+        });
+      const capabilities = { extensions: { [SKILLS_EXTENSION_ID]: {} } };
+      const clientInfo = clientName === undefined ? undefined : { name: clientName, version: '0.0.0' };
+      if (era === LEGACY) {
+        await send('initialize', { protocolVersion: LEGACY, capabilities, clientInfo: clientInfo ?? {} });
+        await clientTransport.send({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} } as never);
+      }
+      const meta = {
+        'io.modelcontextprotocol/protocolVersion': MODERN,
+        'io.modelcontextprotocol/clientCapabilities': capabilities,
+        ...(clientInfo ? { 'io.modelcontextprotocol/clientInfo': clientInfo } : {}),
+      };
+      const request = (method: string, params: Record<string, unknown> = {}) =>
+        send(method, era === LEGACY ? params : { ...params, _meta: meta });
+      return { request, handle };
+    }
+
+    const listedNames = async (request: (method: string) => Promise<JsonRpcResponse>) => {
+      const list = await request('skills/list');
+      expect(list.error).toBeUndefined();
+      return list.result?.skills.map((skill: { frontmatter: { name: string } }) => skill.frontmatter.name);
+    };
+
+    const withRoot = () => ({ ...toolContext, projectRoot });
+
+    it.each([MODERN, LEGACY] as Era[])(
+      'leaves out for claude-code only the skills its .claude/skills copy holds (%s)',
+      async (era) => {
+        writeManifest(['dev-cli', 'odd-paths']);
+        mockSkillApi([[devCli, oddPaths.record, longDesc.record]]);
+        const { request, handle } = await connectAs(era, 'claude-code', withRoot());
+        openHandle = handle;
+
+        expect(await listedNames(request)).toEqual(['odd-paths', 'long-desc']);
+      },
+    );
+
+    it.each([
+      [MODERN, 'codex-mcp-client'],
+      [LEGACY, 'codex-mcp-client'],
+      [MODERN, undefined],
+    ] as [Era, string | undefined][])(
+      'leaves out every synced skill for a client whose path is not measured (%s, %s)',
+      async (era, clientName) => {
+        writeManifest(['dev-cli', 'odd-paths']);
+        mockSkillApi([[devCli, oddPaths.record, longDesc.record]]);
+        const { request, handle } = await connectAs(era, clientName, withRoot());
+        openHandle = handle;
+
+        expect(await listedNames(request)).toEqual(['long-desc']);
+      },
+    );
+
+    it('lists everything when the session has no project root', async () => {
+      writeManifest(['dev-cli', 'odd-paths']);
+      mockSkillApi([[devCli, oddPaths.record, longDesc.record]]);
+      const { request, handle } = await connectAs(MODERN, 'codex-mcp-client', toolContext);
+      openHandle = handle;
+
+      expect(await listedNames(request)).toEqual(['dev-cli', 'odd-paths', 'long-desc']);
+    });
+
+    it('lists everything for an unmeasured client when nothing was synced', async () => {
+      mockSkillApi([[devCli, oddPaths.record, longDesc.record]]);
+      const { request, handle } = await connectAs(MODERN, 'codex-mcp-client', withRoot());
+      openHandle = handle;
+
+      expect(await listedNames(request)).toEqual(['dev-cli', 'odd-paths', 'long-desc']);
+    });
+
+    it('still serves a left-out skill by skills/get and file reads, and says why it was left out', async () => {
+      const stderr = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      writeManifest(['dev-cli']);
+      mockSkillApi();
+      const { request, handle } = await connectAs(MODERN, 'claude-code', withRoot());
+      openHandle = handle;
+
+      expect(await listedNames(request)).toEqual([]);
+      const get = await request('skills/get', { uri: 'skill://dev-cli/SKILL.md' });
+      const read = await request('resources/read', { uri: 'skill://dev-cli/references/flow.md' });
+
+      expect(get.error).toBeUndefined();
+      expect(get.result?.skill?.frontmatter?.name).toBe('dev-cli');
+      expect(read.result?.contents?.[0]?.text).toBe(FLOW_MD);
+      expect(stderr.mock.calls.map(([line]) => String(line)).join('')).toContain(
+        'not listing 1 (client-local-copy): dev-cli',
+      );
+    });
+
+    it('treats a malformed manifest entry as not synced instead of failing the list', async () => {
+      mkdirSync(join(projectRoot, '.agentteams'), { recursive: true });
+      writeFileSync(
+        join(projectRoot, '.agentteams', 'skills.manifest.json'),
+        JSON.stringify({
+          version: 2,
+          generatedAt: '2026-12-05T00:00:00.000Z',
+          entries: [null, { slug: 'dev-cli' }, {}],
+        }),
+      );
+      mockSkillApi([[devCli, oddPaths.record]]);
+      const { request, handle } = await connectAs(MODERN, 'codex-mcp-client', withRoot());
+      openHandle = handle;
+
+      expect(await listedNames(request)).toEqual(['odd-paths']);
+    });
+
+    it('checks the slug before probing for a local copy', async () => {
+      const stderr = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      mkdirSync(join(projectRoot, '.claude', 'skills', 'a--b'), { recursive: true });
+      writeFileSync(join(projectRoot, '.claude', 'skills', 'a--b', 'SKILL.md'), '# a--b\n');
+      mockSkillApi([[doubleHyphen.record, longDesc.record]]);
+      const { request, handle } = await connectAs(MODERN, 'claude-code', withRoot());
+      openHandle = handle;
+
+      expect(await listedNames(request)).toEqual(['long-desc']);
+      const diagnostics = stderr.mock.calls.map(([line]) => String(line)).join('');
+      expect(diagnostics).toContain('not serving "a--b"');
+      expect(diagnostics).not.toContain('not listing');
+    });
   });
 
   it('turns an API failure into a request error and keeps the connection', async () => {
