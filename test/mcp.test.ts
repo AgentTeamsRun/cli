@@ -276,6 +276,51 @@ describe('agentteams mcp stdio server', () => {
     expect(discover.error?.code).toBe(-32602);
   });
 
+  it('marks the static 2026-07-28 lists cacheable for an hour, privately', async () => {
+    const { client, handle } = connect();
+    openHandle = handle;
+
+    const responses = [
+      await client.request('server/discover', { _meta: MODERN_META }),
+      await client.request('tools/list', { _meta: MODERN_META }),
+      await client.request('resources/templates/list', { _meta: MODERN_META }),
+    ];
+
+    for (const response of responses) {
+      expect(response.error).toBeUndefined();
+      expect(response.result).toMatchObject({ ttlMs: 3_600_000, cacheScope: 'private' });
+    }
+  });
+
+  it('keeps project data uncacheable on the 2026-07-28 resources/read path', async () => {
+    jest.spyOn(axios, 'get').mockResolvedValue({ data: { data: { id: 'doc-1', title: 'Doc' } } } as never);
+    const { client, handle } = connect();
+    openHandle = handle;
+
+    await client.request('server/discover', { _meta: MODERN_META });
+    const read = await client.request('resources/read', { uri: 'agentteams://document/doc-1', _meta: MODERN_META });
+
+    expect(read.error).toBeUndefined();
+    expect(read.result).toMatchObject({ ttlMs: 0, cacheScope: 'private' });
+  });
+
+  it('adds no cache fields to 2025-11-25 responses', async () => {
+    const { client, handle } = connect();
+    openHandle = handle;
+
+    await client.request('initialize', {
+      protocolVersion: LEGACY_PROTOCOL_VERSION,
+      capabilities: {},
+      clientInfo: { name: 'mcp-test-client', version: '0.0.0' },
+    });
+    await client.notify('notifications/initialized', {});
+    const list = await client.request('tools/list', {});
+
+    expect(list.error).toBeUndefined();
+    expect(list.result).not.toHaveProperty('ttlMs');
+    expect(list.result).not.toHaveProperty('cacheScope');
+  });
+
   it('never writes to stdout while serving a session', async () => {
     const stdoutSpy = jest.spyOn(process.stdout, 'write').mockReturnValue(true);
     const { client, handle } = connect();
